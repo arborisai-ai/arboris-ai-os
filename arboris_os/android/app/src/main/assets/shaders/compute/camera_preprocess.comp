@@ -1,0 +1,46 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Input: YUV420 (Planar) ou NV21 via Storage Buffers
+layout(std430, binding = 0) readonly buffer YPlane { float y[]; };
+layout(std430, binding = 1) readonly buffer UPlane { float u[]; };
+layout(std430, binding = 2) readonly buffer VPlane { float v[]; };
+
+// Output: RGBA Frame
+layout(rgba8, binding = 3) writeonly image2D outRGBA;
+
+layout(push_constant) uniform PushConstants {
+    uint width;
+    uint height;
+} pc;
+
+void main() {
+    ivec2 texelCoord = ivec2(gl_GlobalInvocationID.xy);
+    if (texelCoord.x >= pc.width || texelCoord.y >= pc.height) return;
+
+    // Coordenadas para os planos de Chroma (U/V) - subsampling 2x2
+    uint uv_x = texelCoord.x / 2;
+    uint uv_y = texelCoord.y / 2;
+    uint uv_idx = uv_y * (pc.width / 2) + uv_x;
+
+    // Coordenada para o plano Luma (Y)
+    uint y_idx = texelCoord.y * pc.width + texelCoord.x;
+
+    // Leitura dos valores (ajustado para escala 0.0 - 1.0)
+    float Y = y[y_idx];
+    float U = u[uv_idx] - 0.5;
+    float V = v[uv_idx] - 0.5;
+
+    // Conversão de Coordenadas de Cor (BT.601)
+    float r = Y + 1.402 * V;
+    float g = Y - 0.344136 * U - 0.714136 * V;
+    float b = Y + 1.772 * U;
+
+    // Clamp e escrita
+    r = clamp(r, 0.0, 1.0);
+    g = clamp(g, 0.0, 1.0);
+    b = clamp(b, 0.0, 1.0);
+
+    imageStore(outRGBA, texelCoord, vec4(r, g, b, 1.0));
+}

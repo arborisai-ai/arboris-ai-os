@@ -1,0 +1,44 @@
+version: "2026.05.27"
+workflow:
+  id: "arboris_acoustic_volumetric_fusion"
+  name: "Duto de Transmutação por Ressonância de Voz"
+  jurisdiction: "ARBORIS_VISION_CORE"
+  
+  nodes:
+    - id: "ndk_audio_ingest"
+      type: "audio_stream_buffer"
+      config:
+        interface: "AAudio_NativeStream"
+        sample_rate: 48000
+        format: "FLOAT_32"
+        channel_mask: "MONO"
+        zero_copy: true
+
+    - id: "arboris_vision_2b_parser"
+      type: "slm_inference_edge"
+      config:
+        model_path: "C:\\Dev\\arboris_os\\models\\arboris-vision-2b-1bit.tq"
+        acceleration: "NPU_DIRECT"
+        quantization: "TurboQuant_1bit"
+        context_tokens: ["SplatTalk", "LangSplatV2"]
+
+    - id: "sinesthetic_parameter_mapper"
+      type: "math_translation_node"
+      config:
+        formulas:
+          k_viscosity: "clamp(rms_amplitude * 2.5 + spectral_centroid / 4000.0, 0.1, 1.2)"
+          blend_ratio: "sigmoid(pitch_frequency / 440.0)"
+        output_format: "raw_float_packed"
+
+  edges:
+    - from: "ndk_audio_ingest.payload"
+      to: "arboris_vision_2b_parser.input"
+    - from: "arboris_vision_2b_parser.embeddings"
+      to: "sinesthetic_parameter_mapper.input"
+    - from: "sinesthetic_parameter_mapper.packed_bytes"
+      to: "vulkan_push_constants_dispatcher"
+
+  runtime_constraints:
+    max_latency_allowed_ms: 4.0
+    memory_allocation_policy: "STATIC_PREALLOCATED"
+    cpu_read_directive: "CPU_READ_NEVER"

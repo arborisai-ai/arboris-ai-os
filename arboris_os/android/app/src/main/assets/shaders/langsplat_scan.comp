@@ -1,0 +1,44 @@
+#version 450
+layout(local_size_x = 256) in;
+
+// Estrutura de dados Splat4D alinhada a 64 bytes (std430)
+struct Splat4D_Aligned {
+    vec4 pos_opacity; // xyz = position, w = opacity
+    vec4 rotation;    // xyzw quaternion
+    vec4 scale_pad;   // xyz = scale
+    vec4 vel_depth;   // xyz = velocity, w = similarity_score
+};
+
+layout(std430, binding = 0) buffer SplatBuffer {
+    Splat4D_Aligned splats[];
+};
+
+layout(push_constant) uniform ScanParams {
+    uint u_NumSplats;
+    uint u_QueryHash;
+    float u_SimilarityThreshold;
+    float u_Time;
+} params;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= params.u_NumSplats) return;
+
+    vec3 pos = splats[idx].pos_opacity.xyz;
+    
+    // Hash determinístico da posição espacial da Gaussiana (simula embedding 3D)
+    uint posHash = uint(abs(pos.x * 123.45) + abs(pos.y * 456.78) + abs(pos.z * 789.12));
+    
+    // Produto interno (similaridade) entre a Gaussiana e o Query semântico
+    float similarity = float((posHash ^ params.u_QueryHash) % 100) / 100.0;
+    
+    if (similarity > params.u_SimilarityThreshold) {
+        // Destaca e acende o filamento na Lente Técnica
+        splats[idx].pos_opacity.w = 1.0;
+        splats[idx].vel_depth.w = similarity; // Envia o score para renderização com glow
+    } else {
+        // Esmaece as Gaussianas fora do contexto do vocabulário aberto
+        splats[idx].pos_opacity.w = 0.15;
+        splats[idx].vel_depth.w = 0.0;
+    }
+}

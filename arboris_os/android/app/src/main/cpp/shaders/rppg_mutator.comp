@@ -1,0 +1,231 @@
+// =============================================================================
+// ARBORIS AI OS — rppg_mutator.comp
+// Compute Shader GLSL 450: Mutação de partículas 4DGS via sinal biométrico.
+//
+// RHYTHM GAUSSIAN — Desembaraço Matemático:
+//   c_observada = v_d (difusa) + v_s (especular) + v_n (noise/movimento)
+//   O sinal rPPG é isolado da componente difusa (v_d), que contém a
+//   modulação de hemoglobina proporcional ao ciclo cardíaco.
+//
+// Push Constants injetam na VRAM: amplitude rPPG + liveness confidence
+// para mutar tamanho e emissão das Gaussianas a 120 FPS.
+// =============================================================================
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+
+// ---------------------------------------------------------------------------
+// WORKGROUP: 256 threads — um thread por Gaussiana
+// ---------------------------------------------------------------------------
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// -----------------------------------------------------------------------
+// PUSH CONSTANTS — Injeção de sinal biométrico na VRAM (< 128 bytes)
+//
+// `current_rppg_amplitude` é a amplitude estabilizada pela membrana
+// LTCNetwork (host-side), ou seja: NÃO é o pulso bruto. Isso satisfaz
+// a diretriz 1.3.b do arquiteto: o fator α de deformação da covariância
+// deve ser alimentado pela membrana LTC, modulado por liveness.
+// -----------------------------------------------------------------------
+layout(push_constant) uniform PushConstants {
+    float current_rppg_amplitude;   // Amplitude LTC-estabilizada [-1, 1] (fonte de α)
+    float liveness_confidence;      // Confiança de vivacidade [0, 1] (modulador de α)
+    float heart_rate_bpm;           // BPM para modulação temporal
+    float time_seconds;             // Tempo global para animação procedural
+    float spo2_normalized;          // SpO2 normalizado [0, 1]
+    float signal_quality;           // Qualidade do sinal rPPG [0, 1]
+    float delta_threshold;          // Limiar para Neo Tracking
+    float covariance_alpha_scale;   // Ganho global da deformação Σ (0..0.5, default 0.15)
+    uint  total_gaussians;          // Número total de partículas
+    uint  frame_index;              // Índice do frame (para Neo delta tracking)
+} pc;
+
+// Bind 3: LUT do seno (textura 1D para evitar cálculos pesados)
+layout(set = 0, binding = 3) uniform sampler1D sin_lut;
+
+// ---------------------------------------------------------------------------
+// GAUSSIANA 4DGS — Estrutura na VRAM (48 bytes alinhados)
+// ---------------------------------------------------------------------------
+struct Gaussian4D {
+    vec4 position;      // xyz = posição 3D, w = tempo (4ª dimensão)
+    vec4 covariance_a;  // Matriz de covariância 4x4 (parte superior)
+    vec4 covariance_b;  // Matriz de covariância 4x4 (parte inferior)
+    vec4 color_opacity;  // rgb = SH coef (grau 0), a = opacidade
+    vec4 emission;       // rgb = emissão, a = escala de tamanho
+    vec4 velocity;       // xyz = velocidade, w = fase temporal
+};
+
+// ---------------------------------------------------------------------------
+// BUFFER REFERENCES — Ponteiros físicos de 64 bits na VRAM
+// (GL_EXT_buffer_reference)
+// ---------------------------------------------------------------------------
+layout(buffer_reference, scalar) buffer GaussianBuffer {
+    Gaussian4D data[];
+};
+
+// Bind 0: Endereço base do buffer de Gaussianas (via device address)
+layout(set = 0, binding = 0, scalar) uniform AddressBlock {
+    GaussianBuffer gaussians;
+};
+
+// Bind 1: Frame de câmera YUV (sampler2D para isolamento de canal G)
+layout(set = 0, binding = 1) uniform sampler2D camera_frame_y;  // Plano Y (luminância)
+layout(set = 0, binding = 2) uniform sampler2D camera_frame_uv; // Plano UV (croma)
+
+// ---------------------------------------------------------------------------
+// FUNÇÕES AUXILIARES
+// ---------------------------------------------------------------------------
+
+// Smooth minimum (smin) — mesclagem orgânica de SDFs
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// SDF esfera — para campos de distância 3D
+float sdSphere(vec3 p, float r) {
+    return length(p) - r;
+}
+
+// Isolamento do canal G (Green) da matriz de Bayer
+// No espaço YUV420, G ≈ Y - 0.344*U - 0.714*V
+// Mas para rPPG, o canal Y (luminância) domina o sinal de hemoglobina
+float isolateGreenChannel(vec2 uv) {
+    float y  = texture(camera_frame_y, uv).r;
+    vec2  uv_chroma = texture(camera_frame_uv, uv).rg;
+
+    // Conversão YUV→G com coeficientes BT.709
+    float u = uv_chroma.r - 0.5;
+    float v = uv_chroma.g - 0.5;
+
+    // Canal verde isolado
+    float g = y - 0.344 * u - 0.714 * v;
+    return clamp(g, 0.0, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// DESEMBARAÇO RHYTHM GAUSSIAN
+// Separa a cor observada em componentes difusa, especular e ruído
+// ---------------------------------------------------------------------------
+struct ChromaDecomposition {
+    vec3 diffuse;      // v_d: contém o sinal pulsátil de hemoglobina
+    vec3 specular;     // v_s: reflexão especular (espúria)
+    vec3 noise;        // v_n: ruído de movimento
+};
+
+ChromaDecomposition decomposeColor(vec3 observed, float rppg_signal) {
+    ChromaDecomposition result;
+
+    // Componente especular: picos de alta intensidade com baixa crominância
+    float luminance = dot(observed, vec3(0.2126, 0.7152, 0.0722));
+    float chroma = length(observed - vec3(luminance));
+    float specular_weight = smoothstep(0.6, 0.9, luminance) *
+                            smoothstep(0.15, 0.0, chroma);
+    result.specular = observed * specular_weight;
+
+    // Componente de ruído: derivada temporal alta (detecção de movimento)
+    // Aproximação: ruído proporcional à variação do sinal
+    float noise_weight = abs(rppg_signal) > 0.8 ? 0.3 : 0.05;
+    result.noise = observed * noise_weight;
+
+    // Componente difusa: o restante contém o sinal fisiológico
+    result.diffuse = observed - result.specular - result.noise;
+    result.diffuse = max(result.diffuse, vec3(0.0));
+
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// KERNEL PRINCIPAL — Mutação de Gaussianas por sinal biométrico
+// ---------------------------------------------------------------------------
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= pc.total_gaussians) return;
+
+    // Ler Gaussiana atual
+    Gaussian4D g = gaussians.data[gid];
+
+    // ===== RHYTHM GAUSSIAN MUTATION =====
+
+    // 1. Modulação de posição pela fase cardíaca
+    //    As partículas "pulsam" com o ritmo cardíaco
+    // Onda cardíaca propagada radialmente do centro
+    float cardiac_phase = pc.current_rppg_amplitude;
+    float phase_offset = g.velocity.w; 
+
+    float dist_from_center = length(g.position.xyz);
+    float wave_delay = dist_from_center * 0.1;
+    
+    // LUT Lookup: normalizar fase para [0, 1]
+    float phase_idx = fract((pc.time_seconds * (pc.heart_rate_bpm / 60.0) + phase_offset + wave_delay) / 6.2832);
+    float local_phase = cardiac_phase * texture(sin_lut, phase_idx).r;
+
+    // Expansão/contração pulsátil
+    float scale_factor = 1.0 + local_phase * 0.05 * pc.liveness_confidence;
+    g.emission.a *= scale_factor;
+
+    // 2. Mutação de emissão pela vivacidade
+    float liveness_glow = pc.liveness_confidence * pc.signal_quality;
+    vec3 alive_color = vec3(0.0, 0.8, 1.0);
+    vec3 dead_color  = vec3(0.3, 0.1, 0.1);
+
+    g.emission.rgb = mix(dead_color, alive_color, liveness_glow) *
+                     (1.0 + abs(local_phase) * 0.5);
+
+    // 3. Desembaraço cromático
+    ChromaDecomposition decomp = decomposeColor(
+        g.color_opacity.rgb, cardiac_phase);
+
+    float diffuse_strength = length(decomp.diffuse);
+    float noise_suppression = 1.0 - length(decomp.noise);
+    g.color_opacity.a *= mix(0.8, 1.0,
+                              diffuse_strength * noise_suppression);
+
+    // 4. SpO2 → Matiz
+    vec3 spo2_tint = mix(vec3(1.0, 0.3, 0.2), vec3(0.2, 0.7, 1.0), pc.spo2_normalized);
+    g.color_opacity.rgb = mix(g.color_opacity.rgb, spo2_tint, 0.15);
+
+    // 5. Atualização temporal
+    g.position.w = pc.time_seconds;
+
+    // ===== DEFORMAÇÃO DA COVARIÂNCIA 4D (Σ) =====
+    //
+    // Diretriz 1.3.a/b do arquiteto: Σ deforma temporalmente em função
+    // da amplitude LTC-estabilizada, modulada por liveness. Modelamos:
+    //
+    //   Σ_temporal(t) = Σ_base + α(t) · I_3x3
+    //
+    // onde α(t) = covariance_alpha_scale * liveness_confidence * cardiac_phase
+    // preservando a fase temporal (4ª dim) intacta. A parte 3×3 espacial
+    // de covariance_a (índices 0..2) é a diagonal — sobre ela pulsamos;
+    // os elementos fora da diagonal (covariance_a.w, covariance_b.xyz)
+    // ficam congelados na forma base. Isso evita "amassamento" anisotrópico
+    // e mantém a simetria exigida por Σ.
+    float liveness_clamped = clamp(pc.liveness_confidence, 0.0, 1.0);
+    float alpha = pc.covariance_alpha_scale * liveness_clamped * cardiac_phase;
+
+    // covariance_a = [σ_xx, σ_yy, σ_zz, σ_tt?] (vec4)
+    // A pulsação é somada à diagonal espacial (xyz). σ_tt (w) preservado.
+    g.covariance_a.x = max(g.covariance_a.x + alpha, 0.0);
+    g.covariance_a.y = max(g.covariance_a.y + alpha, 0.0);
+    g.covariance_a.z = max(g.covariance_a.z + alpha, 0.0);
+    // g.covariance_a.w é a variância temporal — não deformar (preserva coerência de fase)
+
+    // covariance_b = [σ_xy, σ_xz, σ_yz, ρ?]
+    // A pulsação isotrópica não introduz covariância cruzada, então
+    // mantemos covariance_b congelada. (Σ continua simétrica e PSD.)
+
+    // ===== NEO TRACKING: Mascaramento de escrita =====
+    // Observação arquitetural: a regra "pular escrita se delta < threshold"
+    // é útil para gating de banda, mas ESTAVA CANCELANDO a deformação Σ
+    // (o `return` saía antes da atribuição abaixo). Agora mantemos o gate
+    // apenas na mutação de velocity (efeito visual), permitindo que Σ
+    // continue pulsando — o ritmo cardíaco nunca deve ser "frozen frame".
+    float delta_magnitude = abs(local_phase);
+    if (delta_magnitude >= pc.delta_threshold) {
+        g.velocity.w = phase_offset;
+    }
+
+    // Escrever Gaussiana mutada de volta (sempre — Σ não pode ser perdida)
+    gaussians.data[gid] = g;
+}

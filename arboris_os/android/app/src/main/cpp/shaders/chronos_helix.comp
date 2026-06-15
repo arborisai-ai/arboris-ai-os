@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_ARB_gpu_shader_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 256) in;
+
+layout(push_constant, scalar) uniform PushConstants {
+    uint64_t buffer_address;
+    uint total_constructos;
+    float spiral_rotation;
+    float bio_pulse_freq;
+    float time_delta;
+} pcs;
+
+struct ConstructoNode {
+    vec4 current_pos;   // xyz: posição, w: alpha/liveness
+    vec4 previous_pos;  // xyz: posição anterior, w: padding
+    vec4 target_pos;    // xyz: destino ideal, w: escala
+    vec4 orientation;   // quatérnio xyzw para rotação nativa
+};
+
+layout(buffer_reference, scalar) buffer ConstructoBuffer {
+    ConstructoNode nodes[];
+};
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pcs.total_constructos) return;
+
+    ConstructoBuffer c_buffer = ConstructoBuffer(pcs.buffer_address);
+    ConstructoNode node = c_buffer.nodes[idx];
+
+    // Parâmetros estruturais da Hélice Conical
+    float a = 30.0;  // Raio inicial (fator de exclusão do orbe central)
+    float b = 12.0;  // Coeficiente de expansão radial por radiano
+    float c = -45.0; // Gradiente de profundidade temporal (Z-axis drift)
+    float d = 8.5;   // Amplitude de pulsação hemodinâmica
+
+    // Cálculo paramétrico baseado no índice e rotação inercial
+    float theta = float(idx) * 0.35 + pcs.spiral_rotation;
+    float r = a + b * theta;
+
+    // Injeção do Bio-Pulse na base geométrica
+    float pulse_modulation = sin(pcs.bio_pulse_freq * pcs.time_delta * 0.001);
+
+    // Atribuição de coordenadas tridimensionais soberanas
+    node.target_pos.x = r * cos(theta);
+    node.target_pos.y = r * sin(theta);
+    node.target_pos.z = (c * theta) + (d * pulse_modulation);
+    node.target_pos.w = 1.0 - (float(idx) / float(pcs.total_constructos) * 0.5); // Escala decrescente
+
+    // Física de Amortecimento Crítico LTI (Verlet Integration) via GPU
+    float friction = 0.95;
+    vec3 velocity = (node.current_pos.xyz - node.previous_pos.xyz) * friction;
+
+    node.previous_pos.xyz = node.current_pos.xyz;
+    
+    // Atualização de estado com convergência assintótica estável
+    node.current_pos.xyz += velocity + (node.target_pos.xyz - node.current_pos.xyz) * 0.18;
+
+    // Alinhamento Quaterniônico Automático (Look-at voltado ao centro da hélice)
+    vec3 forward = normalize(vec3(0.0, 0.0, node.current_pos.z) - node.current_pos.xyz);
+    vec3 up = vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(up, forward));
+    up = cross(forward, right);
+
+    // Transmutação de Matriz de Rotação 3x3 para Quatérnio Nativo
+    float tr = right.x + up.y + forward.z;
+    if (tr > 0.0) {
+        float s = sqrt(tr + 1.0) * 2.0;
+        node.orientation.w = 0.25 * s;
+        node.orientation.x = (up.z - forward.y) / s;
+        node.orientation.y = (forward.x - right.z) / s;
+        node.orientation.z = (right.y - up.x) / s;
+    } else {
+        node.orientation = vec4(0.0, 0.0, 0.0, 1.0); // Fallback identidade
+    }
+
+    c_buffer.nodes[idx] = node;
+}

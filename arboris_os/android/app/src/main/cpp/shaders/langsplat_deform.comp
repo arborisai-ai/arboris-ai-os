@@ -1,0 +1,55 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// Estrutura de Push Constants alinhada nativamente com o C++
+layout(push_constant) uniform PushConstants {
+    float rppg_amplitude;       // Amplitude instantânea extraída via CHROM LTC
+    float liveness_confidence;  // Perímetro crítico de Prova de Vida (Threshold: 0.85)
+    uint num_gaussians;         // Carga estática total de elipsoides
+} push;
+
+// Ponteiros de memória física de 64-bit na VRAM (Zero-Copy execution)
+layout(buffer_reference, scalar) buffer GaussianPositions { vec4 pos_alpha[]; };
+layout(buffer_reference, scalar) buffer GaussianScales    { vec4 scale_rotation[]; };
+
+layout(binding = 0, scalar) uniform BufferPointers {
+    uint64_t positions_ptr;
+    uint64_t scales_ptr;
+} refs;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= push.num_gaussians) return;
+
+    // Instanciação dos ponteiros físicos lidos diretamente no shader
+    GaussianPositions positions = GaussianPositions(refs.positions_ptr);
+    GaussianScales    scales    = GaussianScales(refs.scales_ptr);
+
+    vec4 p_alpha = positions.pos_alpha[idx];
+    vec4 s_rot   = scales.scale_rotation[idx];
+
+    // 1. DISSOLUÇÃO ANTI-SPOOFING (VERTEX/COMPUTE PLANE COLLAPSE)
+    // Se a integridade biológica cair abaixo do limiar, projeta a interface para o infinito (NDC inválido)
+    if (push.liveness_confidence < 0.85f || p_alpha.w == -999.0f) {
+        positions.pos_alpha[idx] = vec4(1e10f, 1e10f, 1e10f, 0.0f); // Desintegração visual absoluta
+        return;
+    }
+
+    // 2. MODULAÇÃO DO BIO-PULSE (RESONANCE EXTRACTION)
+    // Deformação volumétrica anisotrópica: o pulso sanguíneo altera o raio do elipsoide
+    float wave = sin(p_alpha.x * 5.0f + p_alpha.y * 3.0f) * push.rppg_amplitude;
+    
+    // Aplica a modulação diretamente nas escalas espaciais (XYZ)
+    s_rot.xyz += vec3(wave * 0.015f); 
+
+    // Modulação cromática e de opacidade do Éter Vivo baseada na ressonância
+    p_alpha.w = clamp(p_alpha.w + (wave * 0.1f), 0.05f, 1.0f);
+
+    // Cristalização dos dados alterados de volta na VRAM (CPU_READ_NEVER)
+    positions.pos_alpha[idx] = p_alpha;
+    scales.scale_rotation[idx] = s_rot;
+}

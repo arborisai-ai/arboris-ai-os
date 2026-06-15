@@ -1,0 +1,47 @@
+version: "2.0.0"
+metadata:
+  blueprint: "Arboris_Acoustic_Deformation"
+  domain: "Local_Cognitive_Graph"
+  description: "Manifesto de orquestração do grafo cognitivo local para captura e fusão acústica sinestésica"
+  author: "Arboris AI Sovereign Engine"
+
+nodes:
+  audio_capture_ndk:
+    type: "NativeStreamInput"
+    settings:
+      sample_rate: 44100
+      buffer_size: 256
+      channels: 1
+      format: "PCM_16BIT"
+      source: "NDK_AAudio"
+      latency_mode: "LOW_LATENCY"
+
+  semantic_analyzer_slm:
+    type: "ModelInference"
+    model: "Arboris-Vision-2B-1bit"
+    parameters:
+      temperature: 0.0
+      max_tokens: 64
+      context_lock: true
+      quantization: "TurboQuant_1bit"
+      runtime: "NVIDIA_LiteRT_NPU"
+
+  fusion_mapper:
+    type: "ParameterExtraction"
+    routing:
+      target: "FFI_SplatBus"
+      bindings:
+        - source: "response.harmonics.dominant_frequency"
+          target: "raw_omega"
+        - source: "response.envelope.rms"
+          target: "raw_rms"
+      update_interval_ms: 8.33
+      memory_policy: "CPU_READ_NEVER"
+
+edges:
+  - from: "audio_capture_ndk"
+    to: "semantic_analyzer_slm"
+    protocol: "zero_copy_pcm"
+  - from: "semantic_analyzer_slm"
+    to: "fusion_mapper"
+    protocol: "push_constant_injection"

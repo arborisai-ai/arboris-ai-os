@@ -1,0 +1,30 @@
+name: arboris_hub
+description: "Modular Architecture Control Hub - Arboris OS"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.0-151.0.dev
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  path: ^1.9.0
+  http: ^1.6.0
+  ffi: ^2.1.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  shaders:
+    - shaders/genesis_fusion.frag
+    - shaders/mercury_orb.frag
+    - shaders/lens_swap_aberration.frag
+  assets:
+    - assets/
+    - assets/models/

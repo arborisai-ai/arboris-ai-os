@@ -1,0 +1,18 @@
+name: arboris_hub
+description: Exoesqueleto de Desenvolvimento e Orquestração Bare-Metal para Arboris OS.
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  path: ^1.9.0
+  http: ^1.2.1  # Esta linha é vital para a comunicação dos Provedores
+
+flutter:
+  shaders:
+    - shaders/genesis_fusion.frag
+    - shaders/lens_swap_aberration.frag
+    - shaders/mercury_orb.frag

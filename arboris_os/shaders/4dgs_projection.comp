@@ -1,0 +1,58 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 256) in;
+
+struct Splat4D {
+    vec4 pos_opacity;
+    vec4 rotation;
+    vec4 scale_pad;
+    vec4 vel_depth;
+};
+
+layout(buffer_reference, std430) readonly buffer SplatsBuffer {
+    Splat4D splats[];
+};
+
+layout(buffer_reference, std430) writeonly buffer SortKeysBuffer {
+    uvec2 keys[]; // x = depth key, y = original_index
+};
+
+layout(push_constant) uniform PushConstants {
+    uint64_t splat_buffer_addr;
+    uint64_t sort_buffer_addr;
+    mat4 view_projection;
+    uint num_splats;
+    uint padded_size;
+} pcs;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= pcs.padded_size) return;
+
+    if (idx < pcs.num_splats) {
+        SplatsBuffer splats = SplatsBuffer(pcs.splat_buffer_addr);
+        SortKeysBuffer sort_keys = SortKeysBuffer(pcs.sort_buffer_addr);
+
+        Splat4D splat = splats.splats[idx];
+        vec4 proj = pcs.view_projection * vec4(splat.pos_opacity.xyz, 1.0);
+        float depth = proj.w; // W no clip-space representa a profundidade real
+        
+        // Converter float para representação uint preservando a ordenação
+        uint u_depth = floatBitsToUint(depth);
+        if ((u_depth & 0x80000000) != 0) {
+            u_depth = ~u_depth;
+        } else {
+            u_depth |= 0x80000000;
+        }
+        
+        sort_keys.keys[idx] = uvec2(u_depth, idx);
+    } else {
+        SortKeysBuffer sort_keys = SortKeysBuffer(pcs.sort_buffer_addr);
+        // Padding com profundidade infinita para preencher potências de 2
+        sort_keys.keys[idx] = uvec2(0xFFFFFFFF, idx);
+    }
+}

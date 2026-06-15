@@ -1,0 +1,128 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# VS Code
+.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# AutoClaw KDream data
+.autoclaw/
+
+# Build outputs and temp files
+*.spv
+*.img
+*.txt
+!pubspec.yaml
+nul
+out/
+graphify-out/
+
+# Debug screenshots
+screen*.png
+
+# One-off temp files
+vision_temp.cpp
+size_check.cpp
+test_ffi.dart
+replace.py
+patch_vulkan.py
+stitch_login.html
+
+# Hermes / Agent config (local only)
+.hermes_directive.json
+.hermes_directive.json.txt
+hermes_config.yaml
+hermes_forge.rs
+hermes_agent/
+.agent.md
+.clinerules/
+.cursor/
+Agentes/
+config.yaml
+
+# Build scripts (local automation)
+deploy.ps1
+ignicao_soberana.ps1
+swarm_igniter.ps1
+
+# Android build artifacts
+android/build_log.txt
+android/full_log.txt
+android/compile_shaders.ps1
+android/deploy.ps1
+android/patch_vulkan.py
+android/Android.bp
+android/arboris_splatbus_init.rc
+android/arboris_splatbus_selinux.te
+
+# Daemon binaries
+arboris_claw_daemon
+arboris_claw_daemon.cpp
+arboris_client_bridge.cpp
+arboris-splatbus-daemon/
+arboris_touch_hal.cpp
+
+# Liquid Heart build
+arboris_liquid_heart/build/
+
+# Manifestos (documentation artifacts, not source)
+FORJA_FASE*
+ESTABILIZACAO_FINAL_MANIFESTO.md
+alignment_report.md
+visual_arboris_manifesto.md
+walkthrough.md.resolved
+
+# Viral marketing docs
+viral/
+
+# KernelSU patches
+kernelsu_patched*.img
+
+# MCP gateway
+mcp_gateway.rs
+
+# Skills / policies local
+skills/
+policies/
+SKILL.md
+
+# GFX/SF dumps
+gfx_dump.txt
+sf_dump.txt

@@ -1,0 +1,69 @@
+#version 460
+
+layout(local_size_x = 256) in;
+
+struct ProjectedGaussian {
+    vec4 pos_v;       // xy, zw (depth)
+    vec3 cov2d;       // m11, m12, m22
+    float sort_key;   // Depth-based sorting key
+    uint index;       // Original index
+};
+
+layout(std430, binding = 0) readonly buffer InputBuffer {
+    ProjectedGaussian input_gaussians[];
+};
+
+layout(std430, binding = 1) writeonly buffer OutputBuffer {
+    ProjectedGaussian output_gaussians[];
+};
+
+layout(std430, binding = 2) buffer HistogramBuffer {
+    uint histogram[]; // size 2^bits_per_pass
+};
+
+layout(push_constant) uniform PushConstants {
+    uint num_elements;
+    uint bits_per_pass;
+    uint pass;           // 0: Histogram, 1: Prefix Sum, 2: Scatter
+    uint current_shift;  // Total bits processed so far
+} pc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint num_buckets = 1u << pc.bits_per_pass;
+
+    if (pc.pass == 0) {
+        // --- PASS 0: HISTOGRAM ---
+        if (idx < pc.num_elements) {
+            // Use bit representation of float for lexicographical sorting
+            // For depth, we assume it's positive.
+            uint key = floatBitsToUint(input_gaussians[idx].sort_key);
+            uint bucket = (key >> pc.current_shift) & (num_buckets - 1u);
+            atomicAdd(histogram[bucket], 1u);
+        }
+    } 
+    else if (pc.pass == 1) {
+        // --- PASS 1: PREFIX SUM ---
+        // This pass calculates the starting offset for each bucket.
+        if (gl_GlobalInvocationID.x == 0) {
+            uint sum = 0;
+            for (uint i = 0; i < num_buckets; ++i) {
+                uint count = histogram[i];
+                histogram[i] = sum;
+                sum += count;
+            }
+        }
+    } 
+    else if (pc.pass == 2) {
+        // --- PASS 2: SCATTER ---
+        if (idx < pc.num_elements) {
+            uint key = floatBitsToUint(input_gaussians[idx].sort_key);
+            uint bucket = (key >> pc.current_shift) & (num_buckets - 1u);
+            
+            // Get the next available position in the correct bucket
+            uint pos = atomicAdd(histogram[bucket], 1u);
+            
+            output_gaussians[pos] = input_gaussians[idx];
+        }
+    }
+}

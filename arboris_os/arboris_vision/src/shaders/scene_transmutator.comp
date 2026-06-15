@@ -1,0 +1,60 @@
+#version 450
+layout(local_size_x = 256) in;
+
+struct Gaussian4D {
+    vec4 position_alpha;     // [x, y, z, alpha]
+    vec4 scale_rotation_0;   // Matriz de covariância anisotrópica - Componente 0
+    vec4 scale_rotation_1;   // Matriz de covariância anisotrópica - Componente 1
+    vec4 scale_rotation_2;   // Matriz de covariância anisotrópica - Componente 2
+    vec4 color_dc;           // Harmônicos Esféricos de Grau Zero [R, G, B, Padding]
+};
+
+layout(binding = 0, std430) readonly buffer SourceScene {
+    Gaussian4D splats[];
+} scene_src;
+
+layout(binding = 1, std430) readonly buffer TargetScene {
+    Gaussian4D splats[];
+} scene_tgt;
+
+layout(binding = 2, std430) writeonly buffer OutputScene {
+    Gaussian4D splats[];
+} scene_out;
+
+layout(push_constant) uniform ViscosityBlock {
+    float k;                 // Fator de viscosidade do operador smin
+    float ratio;             // Interpolação linear temporal [0.0, 1.0]
+    uint count;              // Carga total de elipsoides ativos no payload
+} ctrl;
+
+// Removido o qualificador noexcept (palavra-chave C++) para garantir compilação SPIR-V correta no glslc
+float calculate_smooth_minimum(float d1, float d2, float k) {
+    float h = max(k - abs(d1 - d2), 0.0) / k;
+    return min(d1, d2) - h * h * k * 0.25;
+}
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= ctrl.count) return;
+
+    Gaussian4D src = scene_src.splats[idx];
+    Gaussian4D tgt = scene_tgt.splats[idx];
+
+    // Interpolação de coordenadas e aplicação do mínimo suave no Z-Space profundo
+    float blended_z = calculate_smooth_minimum(src.position_alpha.z, tgt.position_alpha.z, ctrl.k);
+    
+    Gaussian4D transmuted;
+    transmuted.position_alpha = vec4(
+        mix(src.position_alpha.xy, tgt.position_alpha.xy, ctrl.ratio),
+        blended_z,
+        mix(src.position_alpha.w, tgt.position_alpha.w, ctrl.ratio)
+    );
+
+    // Fusão termodinâmica da orientação dos elipsoides e harmônicos esféricos de cor
+    transmuted.scale_rotation_0 = mix(src.scale_rotation_0, tgt.scale_rotation_0, ctrl.ratio);
+    transmuted.scale_rotation_1 = mix(src.scale_rotation_1, tgt.scale_rotation_1, ctrl.ratio);
+    transmuted.scale_rotation_2 = mix(src.scale_rotation_2, tgt.scale_rotation_2, ctrl.ratio);
+    transmuted.color_dc = mix(src.color_dc, tgt.color_dc, ctrl.ratio);
+
+    scene_out.splats[idx] = transmuted;
+}
