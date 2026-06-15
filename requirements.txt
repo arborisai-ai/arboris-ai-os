@@ -1,0 +1,15 @@
+--- Core Quantum & Hybrid Machine Learning (Origin Quantum Stack) ---
+pyqpanda3>=3.0.0
+pyvqnet>=2.15.0
+
+--- Classical Computation & Numerical Analysis ---
+numpy>=1.22.0
+scikit-learn>=1.0.0
+matplotlib>=3.5.0
+
+--- Deep Learning Backend (Required for VQNet low-level computations) ---
+torch>=1.12.0
+
+--- Graphics & Vulkan Pipeline Utilities (For patch_vulkan.py) ---
+spirv>=0.2.0
+(Nota técnica: A biblioteca pyvqnet>=2.15.0 é estritamente necessária para suportar os módulos avançados de fine-tuning quântico , e o pyqpanda3 é a API de altíssimo desempenho integrada com bindings C++ via pybind11 ).
